@@ -1,21 +1,24 @@
 
 import streamlit as st
 import requests
-import plotly.graph_objects as go
 import pandas as pd
-import re
+import plotly.graph_objects as go
 import matplotlib.pyplot as plt
 
-from wordcloud import WordCloud, STOPWORDS
-from urllib.parse import urlparse, unquote
+import re
+import os
+from collections import Counter
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from collections import Counter
+from urllib.parse import urlparse, unquote
+
+from wordcloud import WordCloud, STOPWORDS
+from kiwipiepy import Kiwi
 
 
-# ==========================================
-# 1. 페이지 설정
-# ==========================================
+# ==================================================
+# 1. 기본 설정
+# ==================================================
 
 st.set_page_config(
     page_title="YouTube 분석 대시보드",
@@ -25,33 +28,40 @@ st.set_page_config(
 
 API_URL = "https://www.googleapis.com/youtube/v3"
 
+# 중요: 현재 GitHub 저장소 최상위 폴더에 폰트가 있음
+FONT_PATH = "NanumGothic.ttf"
+
+
 st.title("📺 YouTube 분석 대시보드")
-st.write("채널 통계, 음악 인기 차트, 영상 댓글을 분석합니다.")
+st.write(
+    "채널 통계, 음악 인기 차트, 영상 댓글을 분석합니다."
+)
 
 
-# ==========================================
-# 2. API 공통 함수
-# ==========================================
+# ==================================================
+# 2. 공통 함수
+# ==================================================
 
 def get_api_key():
-    api_key = st.secrets.get("YOUTUBE_API_KEY")
+    key = st.secrets.get("YOUTUBE_API_KEY")
 
-    if not api_key:
+    if not key:
         raise ValueError(
-            "YOUTUBE_API_KEY가 설정되지 않았습니다."
+            "YOUTUBE_API_KEY가 Streamlit Secrets에 없습니다."
         )
 
-    return api_key
+    return key
 
 
 def youtube_api_request(endpoint, params):
+
     request_params = params.copy()
     request_params["key"] = get_api_key()
 
     response = requests.get(
         f"{API_URL}/{endpoint}",
         params=request_params,
-        timeout=30
+        timeout=40
     )
 
     try:
@@ -60,39 +70,68 @@ def youtube_api_request(endpoint, params):
         data = {}
 
     if not response.ok:
-        message = data.get(
-            "error", {}
-        ).get(
-            "message",
-            f"YouTube API 오류 (HTTP {response.status_code})"
+        message = (
+            data.get("error", {}).get("message")
+            or f"HTTP 오류 {response.status_code}"
         )
         raise ValueError(message)
 
     return data
 
 
+def safe_int(value):
+    """숫자 문자열에 쉼표가 있어도 안전하게 변환."""
+
+    if value is None or value == "":
+        return 0
+
+    try:
+        return int(str(value).replace(",", "").strip())
+    except (ValueError, TypeError):
+        return 0
+
+
 def format_number(value):
-    return f"{int(value):,}"
+    return f"{safe_int(value):,}"
 
 
-def format_date(date_string):
-    if not date_string:
+def format_date(value):
+
+    if not value:
         return "정보 없음"
 
     try:
-        date = datetime.fromisoformat(
-            date_string.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(
+            value.replace("Z", "+00:00")
         )
-        return date.strftime("%Y-%m-%d")
+        return dt.strftime("%Y-%m-%d")
     except (ValueError, TypeError):
-        return date_string
+        return str(value)
 
 
-# ==========================================
-# 3. 채널 URL 분석
-# ==========================================
+def parse_duration(duration):
+
+    match = re.fullmatch(
+        r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?",
+        duration or ""
+    )
+
+    if not match:
+        return 0
+
+    hours = int(match.group(1) or 0)
+    minutes = int(match.group(2) or 0)
+    seconds = int(match.group(3) or 0)
+
+    return hours * 3600 + minutes * 60 + seconds
+
+
+# ==================================================
+# 3. 채널 주소 처리
+# ==================================================
 
 def parse_channel_url(url):
+
     url = url.strip()
 
     if not url:
@@ -103,17 +142,20 @@ def parse_channel_url(url):
 
     parsed = urlparse(url)
 
-    if (parsed.hostname or "").lower() not in (
+    hostname = (parsed.hostname or "").lower()
+
+    if hostname not in (
         "youtube.com",
         "www.youtube.com",
         "m.youtube.com"
     ):
-        raise ValueError("올바른 유튜브 주소가 아닙니다.")
+        raise ValueError("올바른 유튜브 채널 주소가 아닙니다.")
 
     path = unquote(parsed.path).strip("/")
     parts = path.split("/")
 
     if len(parts) >= 2 and parts[0].lower() == "channel":
+
         channel_id = parts[1]
 
         if not channel_id.startswith("UC"):
@@ -129,12 +171,15 @@ def parse_channel_url(url):
     )
 
 
-# ==========================================
-# 4. 채널 정보 조회
-# ==========================================
+# ==================================================
+# 4. 채널 기본 정보
+# ==================================================
 
 def get_channel_info(channel_url):
-    search_type, search_value = parse_channel_url(channel_url)
+
+    search_type, search_value = parse_channel_url(
+        channel_url
+    )
 
     data = youtube_api_request(
         "channels",
@@ -144,38 +189,20 @@ def get_channel_info(channel_url):
         }
     )
 
-    if not data.get("items"):
-        raise ValueError("해당 채널을 찾을 수 없습니다.")
+    items = data.get("items", [])
 
-    return data["items"][0]
+    if not items:
+        raise ValueError("채널을 찾을 수 없습니다.")
 
-
-# ==========================================
-# 5. 영상 길이 계산
-# ==========================================
-
-def parse_duration(duration):
-    pattern = re.compile(
-        r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?"
-    )
-
-    match = pattern.fullmatch(duration)
-
-    if not match:
-        return 0
-
-    hours = int(match.group(1) or 0)
-    minutes = int(match.group(2) or 0)
-    seconds = int(match.group(3) or 0)
-
-    return hours * 3600 + minutes * 60 + seconds
+    return items[0]
 
 
-# ==========================================
-# 6. 최근 영상 50편 ID 조회
-# ==========================================
+# ==================================================
+# 5. 최근 영상 ID 50개
+# ==================================================
 
 def get_recent_video_ids(playlist_id):
+
     data = youtube_api_request(
         "playlistItems",
         {
@@ -192,11 +219,12 @@ def get_recent_video_ids(playlist_id):
     ]
 
 
-# ==========================================
-# 7. 영상 통계 조회
-# ==========================================
+# ==================================================
+# 6. 영상 통계
+# ==================================================
 
 def get_video_statistics(video_ids):
+
     if not video_ids:
         return []
 
@@ -212,6 +240,7 @@ def get_video_statistics(video_ids):
     videos = []
 
     for item in data.get("items", []):
+
         snippet = item.get("snippet", {})
         statistics = item.get("statistics", {})
         content = item.get("contentDetails", {})
@@ -220,33 +249,38 @@ def get_video_statistics(video_ids):
             content.get("duration", "PT0S")
         )
 
-        like_count = statistics.get("likeCount")
+        like_value = statistics.get("likeCount")
 
         videos.append({
             "id": item["id"],
             "title": snippet.get("title", "제목 없음"),
             "published_at": snippet.get("publishedAt", ""),
-            "view_count": int(statistics.get("viewCount", 0)),
+            "view_count": safe_int(
+                statistics.get("viewCount")
+            ),
             "like_count": (
-                int(like_count)
-                if like_count is not None
+                safe_int(like_value)
+                if like_value is not None
                 else None
             ),
             "duration": duration,
             "is_short": duration <= 180
         })
 
-    videos.sort(key=lambda x: x["published_at"])
+    videos.sort(
+        key=lambda x: x["published_at"]
+    )
 
     return videos
 
 
-# ==========================================
-# 8. 음악 차트 조회
-# ==========================================
+# ==================================================
+# 7. 음악 인기 차트
+# ==================================================
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def get_music_chart(api_key):
+def get_music_chart():
+
     response = requests.get(
         f"{API_URL}/videos",
         params={
@@ -255,9 +289,9 @@ def get_music_chart(api_key):
             "regionCode": "KR",
             "videoCategoryId": "10",
             "maxResults": 10,
-            "key": api_key
+            "key": get_api_key()
         },
-        timeout=30
+        timeout=40
     )
 
     try:
@@ -266,20 +300,19 @@ def get_music_chart(api_key):
         data = {}
 
     if not response.ok:
-        message = data.get(
-            "error", {}
-        ).get(
-            "message",
-            f"API 오류 (HTTP {response.status_code})"
+        raise ValueError(
+            data.get("error", {}).get(
+                "message",
+                f"HTTP 오류 {response.status_code}"
+            )
         )
-        raise ValueError(message)
 
     return data.get("items", [])
 
 
-# ==========================================
-# 9. 댓글 수집 함수
-# ==========================================
+# ==================================================
+# 8. 댓글 최대 1,000개 수집
+# ==================================================
 
 def get_video_comments(video_id, max_comments=1000):
 
@@ -289,6 +322,7 @@ def get_video_comments(video_id, max_comments=1000):
     while len(comments) < max_comments:
 
         remaining = max_comments - len(comments)
+
         page_size = min(100, remaining)
 
         params = {
@@ -323,8 +357,8 @@ def get_video_comments(video_id, max_comments=1000):
 
             comments.append({
                 "내용": snippet.get("textDisplay", ""),
-                "좋아요 수": int(
-                    snippet.get("likeCount", 0)
+                "좋아요 수": safe_int(
+                    snippet.get("likeCount")
                 ),
                 "작성일": snippet.get("publishedAt", ""),
                 "작성자": snippet.get(
@@ -343,17 +377,15 @@ def get_video_comments(video_id, max_comments=1000):
     return comments
 
 
-# ==========================================
-# 10. 영어 단어 빈도 분석
-# ==========================================
+# ==================================================
+# 9. 영어 단어 분석
+# ==================================================
 
 def analyze_english_words(comments):
 
-    # 기본 영어 불용어
     stop_words = set(STOPWORDS)
 
-    # 추가 불용어
-    custom_stop_words = {
+    stop_words.update({
         "the", "is", "and", "it", "this",
         "that", "was", "are", "were",
         "for", "you", "your", "with",
@@ -378,45 +410,101 @@ def analyze_english_words(comments):
         "watch", "video", "youtube",
         "comment", "comments", "www",
         "https", "com"
-    }
+    })
 
-    stop_words.update(custom_stop_words)
-
-    # 모든 댓글을 하나의 문자열로 합치기
     all_text = " ".join(
-        comment.get("내용", "")
-        for comment in comments
+        c.get("내용", "") for c in comments
     )
 
-    # 영어 단어만 추출하고 소문자로 통일
     words = re.findall(
         r"\b[a-zA-Z]{3,}\b",
         all_text.lower()
     )
 
-    # 불용어 및 세 글자 미만 단어 제외
-    filtered_words = [
-        word
-        for word in words
+    filtered = [
+        word for word in words
         if word not in stop_words
         and len(word) >= 3
     ]
 
-    word_counts = Counter(filtered_words)
+    return Counter(filtered)
+
+
+# ==================================================
+# 10. 한국어 명사 분석 - Kiwi
+# ==================================================
+
+@st.cache_resource
+def get_kiwi():
+    return Kiwi()
+
+
+def analyze_korean_nouns(comments):
+
+    kiwi = get_kiwi()
+
+    stop_words = {
+        "진짜", "너무", "그냥", "이거", "근데",
+        "저거", "그거", "이런", "저런", "그런",
+        "정말", "완전", "약간", "조금", "많이",
+        "엄청", "계속", "아직", "이미", "다시",
+        "오늘", "내일", "어제", "여기", "저기",
+        "거기", "우리", "여러분", "사람", "생각",
+        "때문", "정도", "부분", "모습", "이제",
+        "그때", "이번", "저번", "처음", "마지막",
+        "영상", "댓글", "유튜브", "채널",
+        "정도", "그것", "이것", "저것",
+        "이유", "경우", "정말로", "아무",
+        "무엇", "누구", "뭔가", "여기저기",
+        "자기", "자신", "모두", "전부"
+    }
+
+    word_counts = Counter()
+
+    for comment in comments:
+
+        text = comment.get("내용", "")
+
+        if not text:
+            continue
+
+        tokens = kiwi.tokenize(text)
+
+        for token in tokens:
+
+            word = token.form.strip()
+
+            # 일반명사와 고유명사만 추출
+            if token.tag not in ("NNG", "NNP"):
+                continue
+
+            # 두 글자 이상
+            if len(word) < 2:
+                continue
+
+            # 불용어 제외
+            if word in stop_words:
+                continue
+
+            # 한글만 허용
+            if not re.fullmatch(r"[가-힣]+", word):
+                continue
+
+            word_counts[word] += 1
 
     return word_counts
 
 
-# ==========================================
-# 11. 워드 클라우드 생성
-# ==========================================
+# ==================================================
+# 11. 영어 워드 클라우드
+# ==================================================
 
-def create_wordcloud(word_counts):
+def create_english_wordcloud(word_counts):
 
     if not word_counts:
         return None
 
-    wordcloud = WordCloud(
+    wc = WordCloud(
         width=1400,
         height=700,
         background_color="white",
@@ -425,41 +513,77 @@ def create_wordcloud(word_counts):
         min_font_size=10,
         max_font_size=110,
         collocations=False,
-        relative_scaling=0.5,
-        prefer_horizontal=0.9,
         random_state=42
     ).generate_from_frequencies(word_counts)
 
     fig, ax = plt.subplots(figsize=(16, 8))
 
     ax.imshow(
-        wordcloud,
+        wc,
         interpolation="bilinear"
     )
 
     ax.axis("off")
-
     fig.tight_layout(pad=0)
 
     return fig
 
 
-# ==========================================
-# 12. 탭 구성
-# ==========================================
+# ==================================================
+# 12. 한국어 워드 클라우드
+# ==================================================
 
-tab_channel, tab_music, tab_comments = st.tabs(
-    [
-        "📊 채널 분석",
-        "🎵 음악 차트",
-        "💬 댓글 분석"
-    ]
-)
+def create_korean_wordcloud(word_counts):
+
+    if not word_counts:
+        return None
+
+    if not os.path.isfile(FONT_PATH):
+        raise FileNotFoundError(
+            "NanumGothic.ttf 폰트 파일을 찾을 수 없습니다. "
+            "GitHub 저장소 최상위에 폰트 파일을 업로드했는지 확인하세요."
+        )
+
+    wc = WordCloud(
+        font_path=FONT_PATH,
+        width=1400,
+        height=700,
+        background_color="white",
+        colormap="viridis",
+        max_words=150,
+        min_font_size=10,
+        max_font_size=110,
+        collocations=False,
+        random_state=42
+    ).generate_from_frequencies(word_counts)
+
+    fig, ax = plt.subplots(figsize=(16, 8))
+
+    ax.imshow(
+        wc,
+        interpolation="bilinear"
+    )
+
+    ax.axis("off")
+    fig.tight_layout(pad=0)
+
+    return fig
 
 
-# ==========================================
-# 13. 채널 분석 탭
-# ==========================================
+# ==================================================
+# 13. 탭 구성
+# ==================================================
+
+tab_channel, tab_music, tab_comments = st.tabs([
+    "📊 채널 분석",
+    "🎵 음악 차트",
+    "💬 댓글 분석"
+])
+
+
+# ==================================================
+# 14. 채널 분석 탭
+# ==================================================
 
 with tab_channel:
 
@@ -479,13 +603,14 @@ with tab_channel:
     ):
 
         if not channel_url.strip():
+
             st.warning("채널 주소를 입력해 주세요.")
 
         else:
 
             try:
 
-                with st.spinner("채널 정보를 분석하고 있습니다..."):
+                with st.spinner("채널 정보를 불러오는 중입니다..."):
 
                     channel = get_channel_info(channel_url)
 
@@ -493,24 +618,40 @@ with tab_channel:
                     statistics = channel.get("statistics", {})
                     content = channel.get("contentDetails", {})
 
-                    channel_name = snippet.get("title", "정보 없음")
-                    subscriber_count = statistics.get("subscriberCount")
-                    total_views = int(statistics.get("viewCount", 0))
-                    total_videos = int(statistics.get("videoCount", 0))
+                    channel_name = snippet.get(
+                        "title", "정보 없음"
+                    )
 
-                    uploads_id = content.get(
-                        "relatedPlaylists", {}
-                    ).get("uploads")
+                    subscriber_count = statistics.get(
+                        "subscriberCount"
+                    )
+
+                    total_views = safe_int(
+                        statistics.get("viewCount")
+                    )
+
+                    total_videos = safe_int(
+                        statistics.get("videoCount")
+                    )
+
+                    uploads_id = (
+                        content.get("relatedPlaylists", {})
+                        .get("uploads")
+                    )
 
                     if not uploads_id:
                         raise ValueError(
                             "업로드 재생목록을 찾을 수 없습니다."
                         )
 
-                    video_ids = get_recent_video_ids(uploads_id)
+                    video_ids = get_recent_video_ids(
+                        uploads_id
+                    )
+
                     videos = get_video_statistics(video_ids)
 
                 st.divider()
+
                 st.subheader(f"🎬 {channel_name}")
 
                 c1, c2, c3 = st.columns(3)
@@ -553,6 +694,7 @@ with tab_channel:
                 )
 
                 st.divider()
+
                 st.subheader("📈 최근 영상 50편 분석")
 
                 c4, c5, c6 = st.columns(3)
@@ -578,7 +720,8 @@ with tab_channel:
 
                 if videos:
 
-                    # 공개일별 조회수
+                    # 공개일별 조회수 막대그래프
+
                     st.divider()
                     st.subheader("📊 최근 영상별 조회수")
 
@@ -591,8 +734,7 @@ with tab_channel:
                                 for v in videos
                             ],
                             y=[
-                                v["view_count"]
-                                for v in videos
+                                v["view_count"] for v in videos
                             ],
                             marker_color=[
                                 "#B9D9F5" if v["is_short"]
@@ -635,10 +777,12 @@ with tab_channel:
                     )
 
                     st.caption(
-                        "연한 파란색: 3분 이하 / 진한 파란색: 3분 초과"
+                        "연한 파란색: 3분 이하 쇼츠 / "
+                        "진한 파란색: 3분 초과 영상"
                     )
 
-                    # 산점도
+                    # 조회수와 좋아요 산점도
+
                     st.divider()
                     st.subheader("💗 조회수와 좋아요의 관계")
 
@@ -707,6 +851,7 @@ with tab_channel:
                     )
 
                     # 최고 인기 영상
+
                     st.divider()
                     st.subheader("🏆 최고 인기 영상")
 
@@ -731,6 +876,8 @@ with tab_channel:
                         f"(https://www.youtube.com/watch?v={best['id']})"
                     )
 
+                    # 상세 목록
+
                     with st.expander("📋 최근 영상 상세 목록"):
 
                         for index, v in enumerate(
@@ -745,8 +892,7 @@ with tab_channel:
                             )
 
                             video_type = (
-                                "쇼츠"
-                                if v["is_short"]
+                                "쇼츠" if v["is_short"]
                                 else "긴 영상"
                             )
 
@@ -777,16 +923,16 @@ with tab_channel:
                 st.error(f"오류가 발생했습니다: {e}")
 
 
-# ==========================================
-# 14. 음악 차트 탭
-# ==========================================
+# ==================================================
+# 15. 음악 차트 탭
+# ==================================================
 
 with tab_music:
 
     st.subheader("🎵 대한민국 음악 인기 차트 TOP 10")
 
     st.write(
-        "YouTube API에서 대한민국 음악 카테고리 인기 영상을 조회합니다."
+        "YouTube API에서 한국 음악 카테고리 인기 영상을 조회합니다."
     )
 
     if st.button(
@@ -800,9 +946,10 @@ with tab_music:
 
             with st.spinner("음악 차트를 불러오는 중입니다..."):
 
-                music_items = get_music_chart(get_api_key())
+                music_items = get_music_chart()
 
             if not music_items:
+
                 st.warning("음악 차트 데이터가 없습니다.")
 
             else:
@@ -813,39 +960,55 @@ with tab_music:
 
                 rows = []
 
-                for rank, item in enumerate(music_items, start=1):
+                for rank, item in enumerate(
+                    music_items,
+                    start=1
+                ):
 
                     snippet = item.get("snippet", {})
                     statistics = item.get("statistics", {})
 
-                    published_at = snippet.get("publishedAt", "")
+                    published_at = snippet.get(
+                        "publishedAt", ""
+                    )
 
                     try:
+
                         published_date = datetime.fromisoformat(
                             published_at.replace("Z", "+00:00")
                         ).date()
 
-                        days = (today - published_date).days
+                        days = (
+                            today - published_date
+                        ).days
 
-                        days_display = f"{max(0, days) + 1}일째"
-                        published_display = published_date.strftime(
-                            "%Y-%m-%d"
+                        days_display = (
+                            f"{max(0, days) + 1}일째"
+                        )
+
+                        published_display = (
+                            published_date.strftime("%Y-%m-%d")
                         )
 
                     except (ValueError, TypeError):
+
                         days_display = "정보 없음"
                         published_display = "정보 없음"
 
-                    like_count = statistics.get("likeCount")
+                    like_value = statistics.get("likeCount")
 
                     rows.append({
                         "순위": rank,
                         "제목": snippet.get("title", "제목 없음"),
-                        "채널명": snippet.get("channelTitle", "정보 없음"),
-                        "조회수": int(statistics.get("viewCount", 0)),
+                        "채널명": snippet.get(
+                            "channelTitle", "정보 없음"
+                        ),
+                        "조회수": safe_int(
+                            statistics.get("viewCount")
+                        ),
                         "좋아요 수": (
-                            int(like_count)
-                            if like_count is not None
+                            safe_int(like_value)
+                            if like_value is not None
                             else None
                         ),
                         "공개일": published_display,
@@ -857,17 +1020,19 @@ with tab_music:
                 df = pd.DataFrame(rows)
                 display_df = df.copy()
 
-                display_df["조회수"] = display_df["조회수"].apply(
-                    lambda x: f"{x:,}회"
+                display_df["조회수"] = (
+                    display_df["조회수"].apply(
+                        lambda x: f"{x:,}회"
+                    )
                 )
 
-                display_df["좋아요 수"] = display_df[
-                    "좋아요 수"
-                ].apply(
-                    lambda x: (
-                        f"{int(x):,}개"
-                        if pd.notna(x)
-                        else "비공개"
+                display_df["좋아요 수"] = (
+                    display_df["좋아요 수"].apply(
+                        lambda x: (
+                            f"{int(x):,}개"
+                            if pd.notna(x)
+                            else "비공개"
+                        )
                     )
                 )
 
@@ -937,9 +1102,9 @@ with tab_music:
             st.error(f"음악 차트 오류: {e}")
 
 
-# ==========================================
-# 15. 댓글 분석 탭
-# ==========================================
+# ==================================================
+# 16. 댓글 분석 탭
+# ==================================================
 
 with tab_comments:
 
@@ -951,7 +1116,7 @@ with tab_comments:
 
     st.info(
         "영상 ID는 유튜브 주소에서 watch?v= 뒤에 있는 "
-        "11자리 문자열입니다."
+        "문자열입니다."
     )
 
     video_id_input = st.text_input(
@@ -978,15 +1143,13 @@ with tab_comments:
 
         video_id = video_id_input.strip()
 
-        if not video_id:
-
-            st.warning("영상 ID를 입력해 주세요.")
-
-        elif not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        if not re.fullmatch(
+            r"[A-Za-z0-9_-]{11}",
+            video_id
+        ):
 
             st.error(
-                "올바른 영상 ID를 입력해 주세요. "
-                "영상 ID는 일반적으로 11자리입니다."
+                "올바른 11자리 유튜브 영상 ID를 입력해 주세요."
             )
 
         else:
@@ -994,7 +1157,7 @@ with tab_comments:
             try:
 
                 with st.spinner(
-                    f"인기순 댓글을 최대 {comment_limit:,}개 수집하고 있습니다..."
+                    f"댓글을 최대 {comment_limit:,}개 수집하고 있습니다..."
                 ):
 
                     comments = get_video_comments(
@@ -1010,10 +1173,6 @@ with tab_comments:
                     f"{len(comments):,}개"
                 )
 
-                st.caption(
-                    "YouTube API가 제공하는 인기순 댓글입니다."
-                )
-
                 if not comments:
 
                     st.warning(
@@ -1023,9 +1182,15 @@ with tab_comments:
 
                 else:
 
+                    # ----------------------------------
                     # 좋아요 TOP 3
+                    # ----------------------------------
+
                     st.divider()
-                    st.subheader("🏆 좋아요가 가장 많은 댓글 TOP 3")
+
+                    st.subheader(
+                        "🏆 좋아요가 가장 많은 댓글 TOP 3"
+                    )
 
                     top_comments = sorted(
                         comments,
@@ -1037,31 +1202,38 @@ with tab_comments:
 
                     medals = ["🥇 1위", "🥈 2위", "🥉 3위"]
 
-                    for index, comment in enumerate(top_comments):
+                    for index, comment in enumerate(
+                        top_comments
+                    ):
 
                         with top_columns[index]:
 
-                            st.markdown(f"### {medals[index]}")
+                            st.markdown(
+                                f"### {medals[index]}"
+                            )
 
                             st.metric(
                                 "❤️ 좋아요",
-                                format_number(comment["좋아요 수"]) + "개"
+                                format_number(
+                                    comment["좋아요 수"]
+                                ) + "개"
                             )
 
                             st.markdown(
                                 f"**{comment['작성자']}**"
                             )
 
-                            st.markdown(
-                                comment["내용"]
-                            )
+                            st.write(comment["내용"])
 
                             st.caption(
                                 "작성일: " +
                                 format_date(comment["작성일"])
                             )
 
-                    # 전체 댓글 표
+                    # ----------------------------------
+                    # 댓글 목록
+                    # ----------------------------------
+
                     st.divider()
                     st.subheader("📋 전체 댓글 목록")
 
@@ -1077,7 +1249,9 @@ with tab_comments:
                             "댓글 내용": comment["내용"],
                             "좋아요 수": comment["좋아요 수"],
                             "작성자": comment["작성자"],
-                            "작성일": format_date(comment["작성일"])
+                            "작성일": format_date(
+                                comment["작성일"]
+                            )
                         })
 
                     comment_df = pd.DataFrame(table_rows)
@@ -1097,7 +1271,10 @@ with tab_comments:
                         height=600
                     )
 
-                    # 댓글 좋아요 그래프
+                    # ----------------------------------
+                    # 댓글 좋아요 TOP 10
+                    # ----------------------------------
+
                     st.divider()
                     st.subheader("❤️ 댓글 좋아요 TOP 10")
 
@@ -1150,76 +1327,62 @@ with tab_comments:
                     )
 
                     # ==================================
-                    # 워드 클라우드
+                    # 영어 단어 분석
                     # ==================================
 
                     st.divider()
+                    st.subheader("🇺🇸 영어 댓글 분석")
 
-                    st.subheader("☁️ 영어 댓글 워드 클라우드")
-
-                    st.write(
-                        "수집한 댓글에서 영어 단어의 등장 빈도를 분석합니다."
+                    english_counts = analyze_english_words(
+                        comments
                     )
 
-                    st.caption(
-                        "소문자 통일 · 불용어 제거 · 3글자 이상 단어만 분석"
-                    )
+                    if english_counts:
 
-                    word_counts = analyze_english_words(comments)
+                        e1, e2 = st.columns(2)
 
-                    if word_counts:
-
-                        total_word_count = sum(
-                            word_counts.values()
+                        e1.metric(
+                            "영어 단어 총 등장 횟수",
+                            f"{sum(english_counts.values()):,}회"
                         )
 
-                        unique_word_count = len(word_counts)
-
-                        wc_col1, wc_col2 = st.columns(2)
-
-                        wc_col1.metric(
-                            "분석된 영어 단어 총 등장 횟수",
-                            f"{total_word_count:,}회"
-                        )
-
-                        wc_col2.metric(
+                        e2.metric(
                             "고유 영어 단어 수",
-                            f"{unique_word_count:,}개"
+                            f"{len(english_counts):,}개"
                         )
 
-                        wordcloud_fig = create_wordcloud(word_counts)
+                        st.subheader(
+                            "☁️ 영어 워드 클라우드"
+                        )
+
+                        english_fig = create_english_wordcloud(
+                            english_counts
+                        )
 
                         st.pyplot(
-                            wordcloud_fig,
+                            english_fig,
                             use_container_width=True
                         )
 
-                        plt.close(wordcloud_fig)
+                        plt.close(english_fig)
 
-                        st.caption(
-                            "단어 크기는 댓글 전체에서 해당 단어가 등장한 빈도에 비례합니다."
+                        st.subheader(
+                            "🔤 영어 단어 TOP 20"
                         )
 
-                        # 상위 단어 빈도 표
-                        st.subheader("🔤 자주 등장한 영어 단어 TOP 20")
-
-                        top_words = word_counts.most_common(20)
-
-                        word_df = pd.DataFrame(
-                            top_words,
+                        english_df = pd.DataFrame(
+                            english_counts.most_common(20),
                             columns=["영어 단어", "등장 횟수"]
                         )
 
-                        word_df["순위"] = range(
-                            1, len(word_df) + 1
+                        english_df.insert(
+                            0,
+                            "순위",
+                            range(1, len(english_df) + 1)
                         )
 
-                        word_df = word_df[
-                            ["순위", "영어 단어", "등장 횟수"]
-                        ]
-
                         st.dataframe(
-                            word_df,
+                            english_df,
                             use_container_width=True,
                             hide_index=True
                         )
@@ -1227,11 +1390,164 @@ with tab_comments:
                     else:
 
                         st.info(
-                            "분석할 영어 단어가 없습니다. "
-                            "댓글에 세 글자 이상의 영어 단어가 있는지 확인해 주세요."
+                            "분석할 영어 단어가 없습니다."
                         )
 
+                    # ==================================
+                    # 한국어 명사 분석
+                    # ==================================
+
+                    st.divider()
+
+                    st.subheader(
+                        "🇰🇷 한국어 댓글 명사 분석"
+                    )
+
+                    st.write(
+                        "Kiwi 형태소 분석기로 한국어 댓글의 명사만 추출합니다."
+                    )
+
+                    st.caption(
+                        "일반명사(NNG) 및 고유명사(NNP) · "
+                        "두 글자 이상 · 불용어 제외"
+                    )
+
+                    with st.spinner(
+                        "한국어 형태소를 분석하고 있습니다..."
+                    ):
+
+                        korean_counts = analyze_korean_nouns(
+                            comments
+                        )
+
+                    if korean_counts:
+
+                        total_nouns = sum(
+                            korean_counts.values()
+                        )
+
+                        unique_nouns = len(korean_counts)
+
+                        k1, k2 = st.columns(2)
+
+                        k1.metric(
+                            "한국어 명사 총 등장 횟수",
+                            f"{total_nouns:,}회"
+                        )
+
+                        k2.metric(
+                            "고유 명사 수",
+                            f"{unique_nouns:,}개"
+                        )
+
+                        # TOP 15 가로 막대그래프
+
+                        st.divider()
+
+                        st.subheader(
+                            "📊 자주 등장한 한국어 명사 TOP 15"
+                        )
+
+                        top15 = korean_counts.most_common(15)
+
+                        top15_df = pd.DataFrame(
+                            top15,
+                            columns=["명사", "등장 횟수"]
+                        )
+
+                        top15_df = top15_df.sort_values(
+                            "등장 횟수",
+                            ascending=True
+                        )
+
+                        fig_korean = go.Figure()
+
+                        fig_korean.add_trace(
+                            go.Bar(
+                                x=top15_df["등장 횟수"],
+                                y=top15_df["명사"],
+                                orientation="h",
+                                marker_color="#2878B5",
+                                text=top15_df["등장 횟수"],
+                                textposition="outside",
+                                hovertemplate=(
+                                    "<b>%{y}</b><br>"
+                                    "등장 횟수: %{x:,}회"
+                                    "<extra></extra>"
+                                )
+                            )
+                        )
+
+                        fig_korean.update_layout(
+                            height=600,
+                            template="plotly_white",
+                            xaxis_title="등장 횟수",
+                            yaxis_title="명사",
+                            showlegend=False
+                        )
+
+                        st.plotly_chart(
+                            fig_korean,
+                            use_container_width=True
+                        )
+
+                        # 한국어 워드 클라우드
+
+                        st.divider()
+
+                        st.subheader(
+                            "☁️ 한국어 명사 워드 클라우드"
+                        )
+
+                        korean_fig = create_korean_wordcloud(
+                            korean_counts
+                        )
+
+                        st.pyplot(
+                            korean_fig,
+                            use_container_width=True
+                        )
+
+                        plt.close(korean_fig)
+
+                        st.caption(
+                            "명사가 자주 등장할수록 글자가 크게 표시됩니다."
+                        )
+
+                        # TOP 15 표
+
+                        st.subheader(
+                            "🔤 한국어 명사 빈도 TOP 15"
+                        )
+
+                        korean_df = pd.DataFrame(
+                            korean_counts.most_common(15),
+                            columns=["명사", "등장 횟수"]
+                        )
+
+                        korean_df.insert(
+                            0,
+                            "순위",
+                            range(1, len(korean_df) + 1)
+                        )
+
+                        st.dataframe(
+                            korean_df,
+                            use_container_width=True,
+                            hide_index=True
+                        )
+
+                    else:
+
+                        st.info(
+                            "분석할 한국어 명사가 없습니다. "
+                            "한국어 댓글이 있는지 확인해 주세요."
+                        )
+
+                    # ----------------------------------
                     # CSV 다운로드
+                    # ----------------------------------
+
                     st.divider()
 
                     csv_data = comment_df.to_csv(
@@ -1252,9 +1568,7 @@ with tab_comments:
 
             except requests.exceptions.Timeout:
 
-                st.error(
-                    "댓글 수집 요청 시간이 초과되었습니다."
-                )
+                st.error("댓글 수집 요청 시간이 초과되었습니다.")
 
             except requests.exceptions.RequestException as e:
 
@@ -1262,16 +1576,19 @@ with tab_comments:
 
             except Exception as e:
 
-                st.error(f"댓글 분석 오류: {e}")
+                st.error(
+                    f"댓글 분석 오류: {e}"
+                )
 
 
-# ==========================================
-# 16. 하단 안내
-# ==========================================
+# ==================================================
+# 17. 하단 안내
+# ==================================================
 
 st.divider()
 
 st.caption(
     "데이터 제공: YouTube Data API v3 | "
-    "API 키는 Streamlit Secrets에서 관리합니다."
+    "한국어 형태소 분석: Kiwi | "
+    "한글 폰트: NanumGothic"
 )
