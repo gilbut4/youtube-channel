@@ -5,3 +5,4 @@ plotly
 pandas
 wordcloud
 matplotlib
+kiwipiepy
