@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 # ==========================================
 
 st.set_page_config(
-    page_title="YouTube 채널 분석 대시보드",
+    page_title="YouTube 분석 대시보드",
     page_icon="📺",
     layout="wide"
 )
@@ -23,10 +23,8 @@ st.set_page_config(
 API_URL = "https://www.googleapis.com/youtube/v3"
 
 st.title("📺 YouTube 분석 대시보드")
-st.write("채널 통계와 대한민국 음악 인기 차트를 확인할 수 있습니다.")
-
-tab_channel, tab_music = st.tabs(
-    ["📊 채널 분석", "🎵 음악 차트"]
+st.write(
+    "유튜브 채널 통계와 대한민국 음악 인기 차트를 확인할 수 있습니다."
 )
 
 
@@ -34,7 +32,7 @@ tab_channel, tab_music = st.tabs(
 # 2. YouTube API 공통 요청 함수
 # ==========================================
 
-def youtube_api_request(endpoint, params):
+def get_api_key():
 
     api_key = st.secrets.get("YOUTUBE_API_KEY")
 
@@ -44,8 +42,13 @@ def youtube_api_request(endpoint, params):
             "Streamlit Secrets를 확인해 주세요."
         )
 
+    return api_key
+
+
+def youtube_api_request(endpoint, params):
+
     request_params = params.copy()
-    request_params["key"] = api_key
+    request_params["key"] = get_api_key()
 
     response = requests.get(
         f"{API_URL}/{endpoint}",
@@ -60,7 +63,9 @@ def youtube_api_request(endpoint, params):
 
     if not response.ok:
 
-        message = data.get("error", {}).get(
+        message = data.get(
+            "error", {}
+        ).get(
             "message",
             f"YouTube API 오류 (HTTP {response.status_code})"
         )
@@ -85,6 +90,7 @@ def parse_channel_url(url):
         url = "https://" + url
 
     parsed = urlparse(url)
+
     hostname = (parsed.hostname or "").lower()
 
     if hostname not in (
@@ -92,7 +98,9 @@ def parse_channel_url(url):
         "www.youtube.com",
         "m.youtube.com"
     ):
-        raise ValueError("올바른 유튜브 채널 주소를 입력해 주세요.")
+        raise ValueError(
+            "올바른 유튜브 채널 주소를 입력해 주세요."
+        )
 
     path = unquote(parsed.path).strip("/")
     parts = path.split("/")
@@ -129,7 +137,9 @@ def parse_channel_url(url):
 
 def get_channel_info(channel_url):
 
-    search_type, search_value = parse_channel_url(channel_url)
+    search_type, search_value = parse_channel_url(
+        channel_url
+    )
 
     data = youtube_api_request(
         "channels",
@@ -254,7 +264,7 @@ def get_video_statistics(video_ids):
 
 
 # ==========================================
-# 8. 숫자 및 날짜 표시 함수
+# 8. 날짜 및 숫자 표시
 # ==========================================
 
 def format_number(value):
@@ -267,6 +277,7 @@ def format_date(date_string):
         return "정보 없음"
 
     try:
+
         date = datetime.fromisoformat(
             date_string.replace("Z", "+00:00")
         )
@@ -278,7 +289,7 @@ def format_date(date_string):
 
 
 # ==========================================
-# 9. 음악 인기 차트 조회
+# 9. 음악 인기 차트 API
 # ==========================================
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -304,7 +315,9 @@ def get_music_chart(api_key):
 
     if not response.ok:
 
-        message = data.get("error", {}).get(
+        message = data.get(
+            "error", {}
+        ).get(
             "message",
             f"YouTube API 오류 (HTTP {response.status_code})"
         )
@@ -315,7 +328,16 @@ def get_music_chart(api_key):
 
 
 # ==========================================
-# 10. 채널 분석 탭
+# 10. 탭 구성
+# ==========================================
+
+tab_channel, tab_music = st.tabs(
+    ["📊 채널 분석", "🎵 음악 차트"]
+)
+
+
+# ==========================================
+# 11. 채널 분석 탭
 # ==========================================
 
 with tab_channel:
@@ -339,7 +361,9 @@ with tab_channel:
 
         if not channel_url.strip():
 
-            st.warning("유튜브 채널 주소를 입력해 주세요.")
+            st.warning(
+                "유튜브 채널 주소를 입력해 주세요."
+            )
 
         else:
 
@@ -349,7 +373,7 @@ with tab_channel:
                     "채널 정보와 최근 영상 50편을 분석하고 있습니다..."
                 ):
 
-                    # 채널 기본 정보
+                    # 채널 정보
                     channel = get_channel_info(channel_url)
 
                     snippet = channel.get("snippet", {})
@@ -379,11 +403,12 @@ with tab_channel:
                     ).get("uploads")
 
                     if not uploads_playlist_id:
+
                         raise ValueError(
                             "채널의 업로드 재생목록을 찾을 수 없습니다."
                         )
 
-                    # 최근 영상 ID
+                    # 최근 영상 ID 50개
                     video_ids = get_recent_video_ids(
                         uploads_playlist_id
                     )
@@ -391,11 +416,11 @@ with tab_channel:
                     # 영상 통계
                     videos = get_video_statistics(video_ids)
 
-                st.divider()
+                # -------------------------------
+                # 채널 기본 정보
+                # -------------------------------
 
-                # -------------------------------
-                # 채널 기본 통계
-                # -------------------------------
+                st.divider()
 
                 st.subheader(f"🎬 {channel_name}")
 
@@ -404,6 +429,7 @@ with tab_channel:
                 col1, col2, col3 = st.columns(3)
 
                 with col1:
+
                     st.metric(
                         "👥 구독자 수",
                         (
@@ -414,12 +440,14 @@ with tab_channel:
                     )
 
                 with col2:
+
                     st.metric(
                         "👁️ 전체 조회수",
                         format_number(total_views) + "회"
                     )
 
                 with col3:
+
                     st.metric(
                         "🎞️ 전체 영상 수",
                         format_number(total_videos) + "개"
@@ -454,7 +482,7 @@ with tab_channel:
                 )
 
                 # -------------------------------
-                # 최근 영상 통계 카드
+                # 추가 통계 카드
                 # -------------------------------
 
                 st.divider()
@@ -464,30 +492,33 @@ with tab_channel:
                 col4, col5, col6 = st.columns(3)
 
                 with col4:
+
                     st.metric(
                         "❤️ 최근 50편 총 좋아요",
                         format_number(total_likes) + "개"
                     )
 
                 with col5:
+
                     st.metric(
                         "👁️ 최근 50편 평균 조회수",
                         format_number(round(average_views)) + "회"
                     )
 
                 with col6:
+
                     st.metric(
                         "💗 좋아요 비율",
                         f"{like_ratio:.2f}%"
                     )
 
                 st.caption(
-                    f"분석 대상: 최근 업로드 영상 {video_count}편 | "
-                    "좋아요 수가 비공개인 영상은 합계에서 제외됩니다."
+                    f"분석 대상: 최근 업로드 영상 {video_count}편. "
+                    "좋아요 수 비공개 영상은 합계에서 제외됩니다."
                 )
 
                 # -------------------------------
-                # 조회수 막대그래프
+                # 공개일별 조회수 막대그래프
                 # -------------------------------
 
                 st.divider()
@@ -550,42 +581,16 @@ with tab_channel:
                         )
                     )
 
-                    fig.add_trace(
-                        go.Bar(
-                            x=[None],
-                            y=[None],
-                            marker_color="#2878B5",
-                            name="3분 초과 영상"
-                        )
-                    )
-
-                    fig.add_trace(
-                        go.Bar(
-                            x=[None],
-                            y=[None],
-                            marker_color="#B9D9F5",
-                            name="3분 이하 영상"
-                        )
-                    )
-
                     fig.update_layout(
                         height=520,
                         xaxis_title="공개일",
                         yaxis_title="조회수",
                         hovermode="closest",
-                        barmode="overlay",
                         template="plotly_white",
-                        legend=dict(
-                            orientation="h",
-                            yanchor="bottom",
-                            y=1.02,
-                            xanchor="right",
-                            x=1
-                        ),
                         margin=dict(
                             l=20,
                             r=20,
-                            t=60,
+                            t=40,
                             b=80
                         ),
                         xaxis=dict(
@@ -609,7 +614,9 @@ with tab_channel:
 
                 else:
 
-                    st.info("조회할 수 있는 영상이 없습니다.")
+                    st.info(
+                        "조회할 수 있는 영상이 없습니다."
+                    )
 
                 # -------------------------------
                 # 조회수와 좋아요 산점도
@@ -621,7 +628,7 @@ with tab_channel:
 
                 st.write(
                     "가로축은 조회수, 세로축은 좋아요 수입니다. "
-                    "각 점에 마우스를 올리면 영상 정보를 확인할 수 있습니다."
+                    "점에 마우스를 올리면 영상 정보를 확인할 수 있습니다."
                 )
 
                 scatter_videos = [
@@ -660,11 +667,7 @@ with tab_channel:
                                 marker=dict(
                                     color="#B9D9F5",
                                     size=11,
-                                    opacity=0.8,
-                                    line=dict(
-                                        width=1,
-                                        color="#80B8E5"
-                                    )
+                                    opacity=0.8
                                 ),
                                 customdata=[
                                     [
@@ -700,11 +703,7 @@ with tab_channel:
                                 marker=dict(
                                     color="#2878B5",
                                     size=11,
-                                    opacity=0.8,
-                                    line=dict(
-                                        width=1,
-                                        color="#175080"
-                                    )
+                                    opacity=0.8
                                 ),
                                 customdata=[
                                     [
@@ -762,10 +761,6 @@ with tab_channel:
                         f"{len(scatter_videos)}편 / 전체 {len(videos)}편"
                     )
 
-                    st.caption(
-                        "연한 파란색: 쇼츠 / 진한 파란색: 긴 영상"
-                    )
-
                 else:
 
                     st.info(
@@ -805,17 +800,21 @@ with tab_channel:
                     )
 
                     st.markdown(
-                        f"[유튜브 영상 바로가기](https://www.youtube.com/watch?v={best_video['id']})"
+                        f"[유튜브 영상 바로가기]"
+                        f"(https://www.youtube.com/watch?v={best_video['id']})"
                     )
 
                 # -------------------------------
                 # 최근 영상 상세 목록
                 # -------------------------------
 
-                with st.expander("📋 최근 영상 50편 상세 목록"):
+                with st.expander(
+                    "📋 최근 영상 50편 상세 목록"
+                ):
 
                     for index, video in enumerate(
-                        reversed(videos), start=1
+                        reversed(videos),
+                        start=1
                     ):
 
                         like_text = (
@@ -861,19 +860,21 @@ with tab_channel:
 
             except Exception as e:
 
-                st.error(f"예상하지 못한 오류: {e}")
+                st.error(
+                    f"예상하지 못한 오류가 발생했습니다: {e}"
+                )
 
 
 # ==========================================
-# 11. 음악 차트 탭
+# 12. 음악 차트 탭
 # ==========================================
 
 with tab_music:
 
-    st.subheader("🎵 대한민국 YouTube 음악 인기 차트")
+    st.subheader("🎵 대한민국 음악 인기 차트")
 
     st.write(
-        "YouTube Data API를 통해 대한민국 음악 카테고리의 "
+        "YouTube API를 통해 대한민국 음악 카테고리의 "
         "인기 동영상 TOP 10을 조회합니다."
     )
 
@@ -892,31 +893,33 @@ with tab_music:
 
         try:
 
-            api_key = st.secrets.get("YOUTUBE_API_KEY")
+            api_key = get_api_key()
 
-            if not api_key:
-                raise ValueError(
-                    "YOUTUBE_API_KEY가 설정되지 않았습니다."
-                )
-
-            with st.spinner("대한민국 음악 인기 차트를 가져오는 중입니다..."):
+            with st.spinner(
+                "대한민국 음악 인기 차트를 가져오는 중입니다..."
+            ):
 
                 music_items = get_music_chart(api_key)
 
             if not music_items:
 
-                st.warning("현재 조회할 수 있는 음악 차트가 없습니다.")
+                st.warning(
+                    "현재 조회할 수 있는 음악 차트가 없습니다."
+                )
 
             else:
 
-                # 현재 한국 날짜
+                # 한국 현재 날짜
                 today = datetime.now(
                     ZoneInfo("Asia/Seoul")
                 ).date()
 
                 chart_rows = []
 
-                for rank, item in enumerate(music_items, start=1):
+                for rank, item in enumerate(
+                    music_items,
+                    start=1
+                ):
 
                     snippet = item.get("snippet", {})
                     statistics = item.get("statistics", {})
@@ -936,7 +939,7 @@ with tab_music:
                         ""
                     )
 
-                    # 공개일 계산
+                    # 공개일 및 공개 며칠째 계산
                     try:
 
                         published_date = datetime.fromisoformat(
@@ -947,12 +950,13 @@ with tab_music:
                             today - published_date
                         ).days
 
-                        days_elapsed = max(0, days_elapsed)
+                        # 공개일 당일을 1일째로 계산
+                        days_display = (
+                            f"{max(0, days_elapsed) + 1}일째"
+                        )
 
-                        days_display = f"{days_elapsed + 1}일째"
-
-                        published_display = published_date.strftime(
-                            "%Y-%m-%d"
+                        published_display = (
+                            published_date.strftime("%Y-%m-%d")
                         )
 
                     except (ValueError, TypeError):
@@ -960,24 +964,23 @@ with tab_music:
                         days_display = "정보 없음"
                         published_display = "정보 없음"
 
+                    # 조회수는 정수로 저장
                     view_count = int(
                         statistics.get("viewCount", 0)
                     )
 
+                    # 좋아요 수는 정수 또는 None으로 저장
                     like_count = statistics.get("likeCount")
 
-                    like_display = (
-                        f"{int(like_count):,}"
-                        if like_count is not None
-                        else "비공개"
-                    )
+                    if like_count is not None:
+                        like_count = int(like_count)
 
                     chart_rows.append({
                         "순위": rank,
                         "제목": title,
                         "채널명": channel_name,
                         "조회수": view_count,
-                        "좋아요 수": like_display,
+                        "좋아요 수": like_count,
                         "공개일": published_display,
                         "공개 며칠째": days_display
                     })
@@ -994,17 +997,23 @@ with tab_music:
 
                 display_df = df.copy()
 
+                # 조회수 표시
                 display_df["조회수"] = display_df[
                     "조회수"
-                ].apply(lambda x: f"{x:,}회")
+                ].apply(
+                    lambda x: f"{x:,}회"
+                )
 
+                # 좋아요 표시
+                # 정수는 천 단위 쉼표를 적용
+                # None 또는 NaN은 비공개로 표시
                 display_df["좋아요 수"] = display_df[
                     "좋아요 수"
                 ].apply(
                     lambda x: (
                         f"{int(x):,}개"
-                        if x != "비공개"
-                        else x
+                        if pd.notna(x)
+                        else "비공개"
                     )
                 )
 
@@ -1037,8 +1046,10 @@ with tab_music:
 
                 st.subheader("📊 음악 인기 차트 조회수")
 
-                # 1위가 위에 표시되도록 역순 정렬
-                sorted_rows = list(reversed(chart_rows))
+                # 1위가 위에 오도록 역순 정렬
+                sorted_rows = list(
+                    reversed(chart_rows)
+                )
 
                 fig_music = go.Figure()
 
@@ -1095,20 +1106,17 @@ with tab_music:
                     use_container_width=True
                 )
 
-                # -------------------------------
-                # 차트 기준 안내
-                # -------------------------------
-
                 st.caption(
                     "순위는 YouTube API가 반환한 인기 차트 순서입니다."
                 )
 
                 st.caption(
-                    "공개 며칠째는 한국 날짜 기준으로 공개일을 1일째로 계산합니다."
+                    "공개 며칠째는 한국 날짜 기준이며, "
+                    "공개일을 1일째로 계산합니다."
                 )
 
                 st.caption(
-                    "좋아요 수가 비공개인 영상은 '비공개'로 표시합니다."
+                    "좋아요 수가 비공개인 영상은 비공개로 표시합니다."
                 )
 
         except ValueError as e:
@@ -1128,11 +1136,13 @@ with tab_music:
 
         except Exception as e:
 
-            st.error(f"예상하지 못한 오류: {e}")
+            st.error(
+                f"예상하지 못한 오류가 발생했습니다: {e}"
+            )
 
 
 # ==========================================
-# 12. 하단 안내
+# 13. 하단 안내
 # ==========================================
 
 st.divider()
