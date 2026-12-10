@@ -2,10 +2,12 @@
 import streamlit as st
 import requests
 import plotly.graph_objects as go
+import pandas as pd
 import re
 
 from urllib.parse import urlparse, unquote
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 
 # ==========================================
@@ -18,16 +20,58 @@ st.set_page_config(
     layout="wide"
 )
 
-st.title("📺 YouTube 채널 분석 대시보드")
-st.write("채널 주소를 입력하면 채널 통계와 최근 영상 50편을 분석합니다.")
-
-st.divider()
-
 API_URL = "https://www.googleapis.com/youtube/v3"
+
+st.title("📺 YouTube 분석 대시보드")
+st.write("채널 통계와 대한민국 음악 인기 차트를 확인할 수 있습니다.")
+
+tab_channel, tab_music = st.tabs(
+    ["📊 채널 분석", "🎵 음악 차트"]
+)
 
 
 # ==========================================
-# 2. 채널 URL 분석
+# 2. YouTube API 공통 요청 함수
+# ==========================================
+
+def youtube_api_request(endpoint, params):
+
+    api_key = st.secrets.get("YOUTUBE_API_KEY")
+
+    if not api_key:
+        raise ValueError(
+            "YOUTUBE_API_KEY가 설정되지 않았습니다. "
+            "Streamlit Secrets를 확인해 주세요."
+        )
+
+    request_params = params.copy()
+    request_params["key"] = api_key
+
+    response = requests.get(
+        f"{API_URL}/{endpoint}",
+        params=request_params,
+        timeout=30
+    )
+
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+
+    if not response.ok:
+
+        message = data.get("error", {}).get(
+            "message",
+            f"YouTube API 오류 (HTTP {response.status_code})"
+        )
+
+        raise ValueError(message)
+
+    return data
+
+
+# ==========================================
+# 3. 채널 URL 분석
 # ==========================================
 
 def parse_channel_url(url):
@@ -77,46 +121,6 @@ def parse_channel_url(url):
         "지원하지 않는 주소입니다. "
         "@핸들 또는 /channel/UC... 주소를 입력해 주세요."
     )
-
-
-# ==========================================
-# 3. YouTube API 공통 요청 함수
-# ==========================================
-
-def youtube_api_request(endpoint, params):
-
-    api_key = st.secrets.get("YOUTUBE_API_KEY")
-
-    if not api_key:
-        raise ValueError(
-            "YOUTUBE_API_KEY가 설정되지 않았습니다. "
-            "Streamlit Secrets를 확인해 주세요."
-        )
-
-    request_params = params.copy()
-    request_params["key"] = api_key
-
-    response = requests.get(
-        f"{API_URL}/{endpoint}",
-        params=request_params,
-        timeout=30
-    )
-
-    try:
-        data = response.json()
-    except ValueError:
-        data = {}
-
-    if not response.ok:
-
-        message = data.get("error", {}).get(
-            "message",
-            f"YouTube API 오류 (HTTP {response.status_code})"
-        )
-
-        raise ValueError(message)
-
-    return data
 
 
 # ==========================================
@@ -242,7 +246,6 @@ def get_video_statistics(video_ids):
             "is_short": duration <= 180
         })
 
-    # 공개일 오름차순 정렬
     videos.sort(
         key=lambda x: x["published_at"]
     )
@@ -251,7 +254,7 @@ def get_video_statistics(video_ids):
 
 
 # ==========================================
-# 8. 숫자 및 날짜 표시
+# 8. 숫자 및 날짜 표시 함수
 # ==========================================
 
 def format_number(value):
@@ -275,539 +278,838 @@ def format_date(date_string):
 
 
 # ==========================================
-# 9. 채널 입력
+# 9. 음악 인기 차트 조회
 # ==========================================
 
-channel_url = st.text_input(
-    "유튜브 채널 주소",
-    placeholder="https://www.youtube.com/@GoogleDevelopers"
-)
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_music_chart(api_key):
 
-search_button = st.button(
-    "채널 분석하기",
-    type="primary",
-    use_container_width=True
-)
+    response = requests.get(
+        f"{API_URL}/videos",
+        params={
+            "part": "snippet,statistics",
+            "chart": "mostPopular",
+            "regionCode": "KR",
+            "videoCategoryId": "10",
+            "maxResults": 10,
+            "key": api_key
+        },
+        timeout=30
+    )
+
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+
+    if not response.ok:
+
+        message = data.get("error", {}).get(
+            "message",
+            f"YouTube API 오류 (HTTP {response.status_code})"
+        )
+
+        raise ValueError(message)
+
+    return data.get("items", [])
 
 
 # ==========================================
-# 10. 대시보드 실행
+# 10. 채널 분석 탭
 # ==========================================
 
-if search_button:
+with tab_channel:
 
-    if not channel_url.strip():
+    st.subheader("📊 유튜브 채널 분석")
 
-        st.warning("유튜브 채널 주소를 입력해 주세요.")
+    channel_url = st.text_input(
+        "유튜브 채널 주소",
+        placeholder="https://www.youtube.com/@GoogleDevelopers",
+        key="channel_url"
+    )
 
-    else:
+    search_button = st.button(
+        "채널 분석하기",
+        type="primary",
+        use_container_width=True,
+        key="channel_search"
+    )
 
-        try:
+    if search_button:
 
-            with st.spinner(
-                "채널 정보와 최근 영상 50편을 분석하고 있습니다..."
-            ):
+        if not channel_url.strip():
 
-                # 채널 기본 정보
-                channel = get_channel_info(channel_url)
+            st.warning("유튜브 채널 주소를 입력해 주세요.")
 
-                snippet = channel.get("snippet", {})
-                statistics = channel.get("statistics", {})
-                content = channel.get("contentDetails", {})
+        else:
 
-                channel_name = snippet.get(
-                    "title",
-                    "정보 없음"
-                )
+            try:
 
-                subscriber_count = statistics.get(
-                    "subscriberCount"
-                )
+                with st.spinner(
+                    "채널 정보와 최근 영상 50편을 분석하고 있습니다..."
+                ):
 
-                total_views = int(
-                    statistics.get("viewCount", 0)
-                )
+                    # 채널 기본 정보
+                    channel = get_channel_info(channel_url)
 
-                total_videos = int(
-                    statistics.get("videoCount", 0)
-                )
+                    snippet = channel.get("snippet", {})
+                    statistics = channel.get("statistics", {})
+                    content = channel.get("contentDetails", {})
 
-                # 업로드 재생목록 ID
-                uploads_playlist_id = content.get(
-                    "relatedPlaylists", {}
-                ).get("uploads")
-
-                if not uploads_playlist_id:
-                    raise ValueError(
-                        "채널의 업로드 재생목록을 찾을 수 없습니다."
+                    channel_name = snippet.get(
+                        "title",
+                        "정보 없음"
                     )
 
-                # 최근 영상 ID 50개
-                video_ids = get_recent_video_ids(
-                    uploads_playlist_id
-                )
-
-                # 영상별 상세 정보
-                videos = get_video_statistics(video_ids)
-
-            # ==================================
-            # 11. 채널 기본 정보
-            # ==================================
-
-            st.divider()
-
-            st.subheader(f"🎬 {channel_name}")
-
-            st.caption("채널 기본 통계")
-
-            col1, col2, col3 = st.columns(3)
-
-            with col1:
-                st.metric(
-                    "👥 구독자 수",
-                    (
-                        format_number(int(subscriber_count)) + "명"
-                        if subscriber_count is not None
-                        else "비공개"
+                    subscriber_count = statistics.get(
+                        "subscriberCount"
                     )
-                )
 
-            with col2:
-                st.metric(
-                    "👁️ 전체 조회수",
-                    format_number(total_views) + "회"
-                )
+                    total_views = int(
+                        statistics.get("viewCount", 0)
+                    )
 
-            with col3:
-                st.metric(
-                    "🎞️ 전체 영상 수",
-                    format_number(total_videos) + "개"
-                )
+                    total_videos = int(
+                        statistics.get("videoCount", 0)
+                    )
 
-            # ==================================
-            # 12. 최근 영상 50편 통계 계산
-            # ==================================
+                    # 업로드 재생목록
+                    uploads_playlist_id = content.get(
+                        "relatedPlaylists", {}
+                    ).get("uploads")
 
-            total_likes = sum(
-                video["like_count"] or 0
-                for video in videos
-            )
+                    if not uploads_playlist_id:
+                        raise ValueError(
+                            "채널의 업로드 재생목록을 찾을 수 없습니다."
+                        )
 
-            total_recent_views = sum(
-                video["view_count"]
-                for video in videos
-            )
+                    # 최근 영상 ID
+                    video_ids = get_recent_video_ids(
+                        uploads_playlist_id
+                    )
 
-            video_count = len(videos)
+                    # 영상 통계
+                    videos = get_video_statistics(video_ids)
 
-            average_views = (
-                total_recent_views / video_count
-                if video_count > 0
-                else 0
-            )
+                st.divider()
 
-            like_ratio = (
-                total_likes / total_recent_views * 100
-                if total_recent_views > 0
-                else 0
-            )
+                # -------------------------------
+                # 채널 기본 통계
+                # -------------------------------
 
-            # ==================================
-            # 13. 추가 통계 카드 3개
-            # ==================================
+                st.subheader(f"🎬 {channel_name}")
 
-            st.divider()
+                st.caption("채널 기본 통계")
 
-            st.subheader("📈 최근 영상 50편 분석")
+                col1, col2, col3 = st.columns(3)
 
-            col4, col5, col6 = st.columns(3)
+                with col1:
+                    st.metric(
+                        "👥 구독자 수",
+                        (
+                            format_number(int(subscriber_count)) + "명"
+                            if subscriber_count is not None
+                            else "비공개"
+                        )
+                    )
 
-            with col4:
-                st.metric(
-                    "❤️ 최근 50편 총 좋아요",
-                    format_number(total_likes) + "개"
-                )
+                with col2:
+                    st.metric(
+                        "👁️ 전체 조회수",
+                        format_number(total_views) + "회"
+                    )
 
-            with col5:
-                st.metric(
-                    "👁️ 최근 50편 평균 조회수",
-                    format_number(round(average_views)) + "회"
-                )
+                with col3:
+                    st.metric(
+                        "🎞️ 전체 영상 수",
+                        format_number(total_videos) + "개"
+                    )
 
-            with col6:
-                st.metric(
-                    "💗 좋아요 비율",
-                    f"{like_ratio:.2f}%"
-                )
+                # -------------------------------
+                # 최근 영상 통계 계산
+                # -------------------------------
 
-            st.caption(
-                f"분석 대상: 최근 업로드 영상 {video_count}편 | "
-                "좋아요 수가 비공개인 영상은 합산에서 제외됩니다."
-            )
-
-            # ==================================
-            # 14. 영상별 조회수 막대그래프
-            # ==================================
-
-            st.divider()
-
-            st.subheader("📊 최근 영상별 조회수")
-
-            if videos:
-
-                dates = [
-                    format_date(video["published_at"])
+                total_likes = sum(
+                    video["like_count"] or 0
                     for video in videos
-                ]
+                )
 
-                views = [
+                total_recent_views = sum(
                     video["view_count"]
                     for video in videos
+                )
+
+                video_count = len(videos)
+
+                average_views = (
+                    total_recent_views / video_count
+                    if video_count > 0
+                    else 0
+                )
+
+                like_ratio = (
+                    total_likes / total_recent_views * 100
+                    if total_recent_views > 0
+                    else 0
+                )
+
+                # -------------------------------
+                # 최근 영상 통계 카드
+                # -------------------------------
+
+                st.divider()
+
+                st.subheader("📈 최근 영상 50편 분석")
+
+                col4, col5, col6 = st.columns(3)
+
+                with col4:
+                    st.metric(
+                        "❤️ 최근 50편 총 좋아요",
+                        format_number(total_likes) + "개"
+                    )
+
+                with col5:
+                    st.metric(
+                        "👁️ 최근 50편 평균 조회수",
+                        format_number(round(average_views)) + "회"
+                    )
+
+                with col6:
+                    st.metric(
+                        "💗 좋아요 비율",
+                        f"{like_ratio:.2f}%"
+                    )
+
+                st.caption(
+                    f"분석 대상: 최근 업로드 영상 {video_count}편 | "
+                    "좋아요 수가 비공개인 영상은 합계에서 제외됩니다."
+                )
+
+                # -------------------------------
+                # 조회수 막대그래프
+                # -------------------------------
+
+                st.divider()
+
+                st.subheader("📊 최근 영상별 조회수")
+
+                if videos:
+
+                    dates = [
+                        format_date(v["published_at"])
+                        for v in videos
+                    ]
+
+                    views = [
+                        v["view_count"]
+                        for v in videos
+                    ]
+
+                    bar_colors = [
+                        "#B9D9F5" if v["is_short"]
+                        else "#2878B5"
+                        for v in videos
+                    ]
+
+                    custom_data = [
+                        [
+                            v["title"],
+                            format_date(v["published_at"]),
+                            (
+                                format_number(v["like_count"]) + "개"
+                                if v["like_count"] is not None
+                                else "비공개"
+                            ),
+                            (
+                                "쇼츠 (3분 이하)"
+                                if v["is_short"]
+                                else "긴 영상 (3분 초과)"
+                            )
+                        ]
+                        for v in videos
+                    ]
+
+                    fig = go.Figure()
+
+                    fig.add_trace(
+                        go.Bar(
+                            x=dates,
+                            y=views,
+                            marker_color=bar_colors,
+                            customdata=custom_data,
+                            hovertemplate=(
+                                "<b>%{customdata[0]}</b><br>"
+                                "공개일: %{customdata[1]}<br>"
+                                "조회수: %{y:,}회<br>"
+                                "좋아요: %{customdata[2]}<br>"
+                                "영상 유형: %{customdata[3]}"
+                                "<extra></extra>"
+                            ),
+                            name="영상 조회수"
+                        )
+                    )
+
+                    fig.add_trace(
+                        go.Bar(
+                            x=[None],
+                            y=[None],
+                            marker_color="#2878B5",
+                            name="3분 초과 영상"
+                        )
+                    )
+
+                    fig.add_trace(
+                        go.Bar(
+                            x=[None],
+                            y=[None],
+                            marker_color="#B9D9F5",
+                            name="3분 이하 영상"
+                        )
+                    )
+
+                    fig.update_layout(
+                        height=520,
+                        xaxis_title="공개일",
+                        yaxis_title="조회수",
+                        hovermode="closest",
+                        barmode="overlay",
+                        template="plotly_white",
+                        legend=dict(
+                            orientation="h",
+                            yanchor="bottom",
+                            y=1.02,
+                            xanchor="right",
+                            x=1
+                        ),
+                        margin=dict(
+                            l=20,
+                            r=20,
+                            t=60,
+                            b=80
+                        ),
+                        xaxis=dict(
+                            tickangle=-45,
+                            type="category"
+                        ),
+                        yaxis=dict(
+                            tickformat=","
+                        )
+                    )
+
+                    st.plotly_chart(
+                        fig,
+                        use_container_width=True
+                    )
+
+                    st.caption(
+                        "연한 파란색: 3분 이하 영상 / "
+                        "진한 파란색: 3분 초과 영상"
+                    )
+
+                else:
+
+                    st.info("조회할 수 있는 영상이 없습니다.")
+
+                # -------------------------------
+                # 조회수와 좋아요 산점도
+                # -------------------------------
+
+                st.divider()
+
+                st.subheader("💗 조회수와 좋아요의 관계")
+
+                st.write(
+                    "가로축은 조회수, 세로축은 좋아요 수입니다. "
+                    "각 점에 마우스를 올리면 영상 정보를 확인할 수 있습니다."
+                )
+
+                scatter_videos = [
+                    v for v in videos
+                    if v["like_count"] is not None
                 ]
 
-                bar_colors = [
-                    "#B9D9F5" if video["is_short"]
-                    else "#2878B5"
-                    for video in videos
-                ]
+                if scatter_videos:
 
-                custom_data = [
-                    [
-                        video["title"],
-                        format_date(video["published_at"]),
-                        (
+                    shorts = [
+                        v for v in scatter_videos
+                        if v["is_short"]
+                    ]
+
+                    long_videos = [
+                        v for v in scatter_videos
+                        if not v["is_short"]
+                    ]
+
+                    fig_scatter = go.Figure()
+
+                    if shorts:
+
+                        fig_scatter.add_trace(
+                            go.Scatter(
+                                x=[
+                                    v["view_count"]
+                                    for v in shorts
+                                ],
+                                y=[
+                                    v["like_count"]
+                                    for v in shorts
+                                ],
+                                mode="markers",
+                                name="쇼츠 (3분 이하)",
+                                marker=dict(
+                                    color="#B9D9F5",
+                                    size=11,
+                                    opacity=0.8,
+                                    line=dict(
+                                        width=1,
+                                        color="#80B8E5"
+                                    )
+                                ),
+                                customdata=[
+                                    [
+                                        v["title"],
+                                        format_date(v["published_at"])
+                                    ]
+                                    for v in shorts
+                                ],
+                                hovertemplate=(
+                                    "<b>%{customdata[0]}</b><br>"
+                                    "공개일: %{customdata[1]}<br>"
+                                    "조회수: %{x:,}회<br>"
+                                    "좋아요: %{y:,}개"
+                                    "<extra>쇼츠</extra>"
+                                )
+                            )
+                        )
+
+                    if long_videos:
+
+                        fig_scatter.add_trace(
+                            go.Scatter(
+                                x=[
+                                    v["view_count"]
+                                    for v in long_videos
+                                ],
+                                y=[
+                                    v["like_count"]
+                                    for v in long_videos
+                                ],
+                                mode="markers",
+                                name="긴 영상 (3분 초과)",
+                                marker=dict(
+                                    color="#2878B5",
+                                    size=11,
+                                    opacity=0.8,
+                                    line=dict(
+                                        width=1,
+                                        color="#175080"
+                                    )
+                                ),
+                                customdata=[
+                                    [
+                                        v["title"],
+                                        format_date(v["published_at"])
+                                    ]
+                                    for v in long_videos
+                                ],
+                                hovertemplate=(
+                                    "<b>%{customdata[0]}</b><br>"
+                                    "공개일: %{customdata[1]}<br>"
+                                    "조회수: %{x:,}회<br>"
+                                    "좋아요: %{y:,}개"
+                                    "<extra>긴 영상</extra>"
+                                )
+                            )
+                        )
+
+                    fig_scatter.update_layout(
+                        height=600,
+                        template="plotly_white",
+                        xaxis_title="조회수",
+                        yaxis_title="좋아요 수",
+                        hovermode="closest",
+                        legend=dict(
+                            orientation="h",
+                            yanchor="bottom",
+                            y=1.02,
+                            xanchor="right",
+                            x=1
+                        ),
+                        margin=dict(
+                            l=30,
+                            r=30,
+                            t=60,
+                            b=60
+                        ),
+                        xaxis=dict(
+                            tickformat=",",
+                            rangemode="tozero"
+                        ),
+                        yaxis=dict(
+                            tickformat=",",
+                            rangemode="tozero"
+                        )
+                    )
+
+                    st.plotly_chart(
+                        fig_scatter,
+                        use_container_width=True
+                    )
+
+                    st.caption(
+                        f"산점도 분석 대상: 좋아요 수가 공개된 영상 "
+                        f"{len(scatter_videos)}편 / 전체 {len(videos)}편"
+                    )
+
+                    st.caption(
+                        "연한 파란색: 쇼츠 / 진한 파란색: 긴 영상"
+                    )
+
+                else:
+
+                    st.info(
+                        "좋아요 수가 공개된 영상이 없어 "
+                        "산점도를 표시할 수 없습니다."
+                    )
+
+                # -------------------------------
+                # 최고 인기 영상
+                # -------------------------------
+
+                st.divider()
+
+                st.subheader("🏆 최고 인기 영상")
+
+                if videos:
+
+                    best_video = max(
+                        videos,
+                        key=lambda x: x["view_count"]
+                    )
+
+                    st.markdown(
+                        f"### 🎬 {best_video['title']}"
+                    )
+
+                    st.metric(
+                        "최고 조회수",
+                        format_number(
+                            best_video["view_count"]
+                        ) + "회"
+                    )
+
+                    st.caption(
+                        "공개일: " +
+                        format_date(best_video["published_at"])
+                    )
+
+                    st.markdown(
+                        f"[유튜브 영상 바로가기](https://www.youtube.com/watch?v={best_video['id']})"
+                    )
+
+                # -------------------------------
+                # 최근 영상 상세 목록
+                # -------------------------------
+
+                with st.expander("📋 최근 영상 50편 상세 목록"):
+
+                    for index, video in enumerate(
+                        reversed(videos), start=1
+                    ):
+
+                        like_text = (
                             format_number(video["like_count"]) + "개"
                             if video["like_count"] is not None
                             else "비공개"
-                        ),
-                        (
+                        )
+
+                        video_type = (
                             "쇼츠 (3분 이하)"
                             if video["is_short"]
                             else "긴 영상 (3분 초과)"
                         )
-                    ]
-                    for video in videos
-                ]
 
-                fig = go.Figure()
+                        st.markdown(
+                            f"""
+                            **{index}. {video['title']}**
 
-                fig.add_trace(
-                    go.Bar(
-                        x=dates,
-                        y=views,
-                        marker_color=bar_colors,
-                        customdata=custom_data,
-                        hovertemplate=(
-                            "<b>%{customdata[0]}</b><br>"
-                            "공개일: %{customdata[1]}<br>"
-                            "조회수: %{y:,}회<br>"
-                            "좋아요: %{customdata[2]}<br>"
-                            "영상 유형: %{customdata[3]}"
-                            "<extra></extra>"
-                        ),
-                        name="영상 조회수"
-                    )
+                            - 공개일: {format_date(video['published_at'])}
+                            - 조회수: {format_number(video['view_count'])}회
+                            - 좋아요: {like_text}
+                            - 유형: {video_type}
+                            - [영상 보기](https://www.youtube.com/watch?v={video['id']})
+                            """
+                        )
+
+                        st.divider()
+
+            except ValueError as e:
+
+                st.error(str(e))
+
+            except requests.exceptions.Timeout:
+
+                st.error(
+                    "API 요청 시간이 초과되었습니다. "
+                    "잠시 후 다시 시도해 주세요."
                 )
 
-                # 범례
-                fig.add_trace(
-                    go.Bar(
-                        x=[None],
-                        y=[None],
-                        marker_color="#2878B5",
-                        name="3분 초과 영상"
-                    )
+            except requests.exceptions.RequestException as e:
+
+                st.error(f"네트워크 오류: {e}")
+
+            except Exception as e:
+
+                st.error(f"예상하지 못한 오류: {e}")
+
+
+# ==========================================
+# 11. 음악 차트 탭
+# ==========================================
+
+with tab_music:
+
+    st.subheader("🎵 대한민국 YouTube 음악 인기 차트")
+
+    st.write(
+        "YouTube Data API를 통해 대한민국 음악 카테고리의 "
+        "인기 동영상 TOP 10을 조회합니다."
+    )
+
+    st.caption(
+        "기준: 대한민국(KR) · 음악 카테고리(10) · 인기 차트"
+    )
+
+    refresh_music = st.button(
+        "🎵 음악 차트 불러오기 / 새로고침",
+        type="primary",
+        use_container_width=True,
+        key="music_refresh"
+    )
+
+    if refresh_music:
+
+        try:
+
+            api_key = st.secrets.get("YOUTUBE_API_KEY")
+
+            if not api_key:
+                raise ValueError(
+                    "YOUTUBE_API_KEY가 설정되지 않았습니다."
                 )
 
-                fig.add_trace(
-                    go.Bar(
-                        x=[None],
-                        y=[None],
-                        marker_color="#B9D9F5",
-                        name="3분 이하 영상"
-                    )
-                )
+            with st.spinner("대한민국 음악 인기 차트를 가져오는 중입니다..."):
 
-                fig.update_layout(
-                    height=520,
-                    xaxis_title="공개일",
-                    yaxis_title="조회수",
-                    hovermode="closest",
-                    barmode="overlay",
-                    template="plotly_white",
-                    legend=dict(
-                        orientation="h",
-                        yanchor="bottom",
-                        y=1.02,
-                        xanchor="right",
-                        x=1
-                    ),
-                    margin=dict(
-                        l=20,
-                        r=20,
-                        t=60,
-                        b=80
-                    ),
-                    xaxis=dict(
-                        tickangle=-45,
-                        type="category"
-                    ),
-                    yaxis=dict(
-                        tickformat=","
-                    )
-                )
+                music_items = get_music_chart(api_key)
 
-                st.plotly_chart(
-                    fig,
-                    use_container_width=True
-                )
+            if not music_items:
 
-                st.caption(
-                    "연한 파란색: 3분 이하 영상 / "
-                    "진한 파란색: 3분 초과 영상"
-                )
+                st.warning("현재 조회할 수 있는 음악 차트가 없습니다.")
 
             else:
 
-                st.info("조회할 수 있는 영상이 없습니다.")
+                # 현재 한국 날짜
+                today = datetime.now(
+                    ZoneInfo("Asia/Seoul")
+                ).date()
 
-            # ==================================
-            # 15. 조회수와 좋아요 산점도
-            # ==================================
+                chart_rows = []
 
-            st.divider()
+                for rank, item in enumerate(music_items, start=1):
 
-            st.subheader("💗 조회수와 좋아요의 관계")
+                    snippet = item.get("snippet", {})
+                    statistics = item.get("statistics", {})
 
-            st.write(
-                "최근 영상 50편의 조회수와 좋아요 수를 비교합니다. "
-                "점에 마우스를 올리면 영상 정보를 확인할 수 있습니다."
-            )
+                    title = snippet.get(
+                        "title",
+                        "제목 없음"
+                    )
 
-            # 좋아요 수가 공개된 영상만 사용
-            scatter_videos = [
-                video for video in videos
-                if video["like_count"] is not None
-            ]
+                    channel_name = snippet.get(
+                        "channelTitle",
+                        "정보 없음"
+                    )
 
-            if scatter_videos:
+                    published_at = snippet.get(
+                        "publishedAt",
+                        ""
+                    )
 
-                # 쇼츠와 긴 영상 분리
-                shorts = [
-                    video for video in scatter_videos
-                    if video["is_short"]
-                ]
+                    # 공개일 계산
+                    try:
 
-                long_videos = [
-                    video for video in scatter_videos
-                    if not video["is_short"]
-                ]
+                        published_date = datetime.fromisoformat(
+                            published_at.replace("Z", "+00:00")
+                        ).date()
 
-                fig_scatter = go.Figure()
+                        days_elapsed = (
+                            today - published_date
+                        ).days
 
-                # 쇼츠 산점도
-                if shorts:
+                        days_elapsed = max(0, days_elapsed)
 
-                    fig_scatter.add_trace(
-                        go.Scatter(
-                            x=[
-                                video["view_count"]
-                                for video in shorts
-                            ],
-                            y=[
-                                video["like_count"]
-                                for video in shorts
-                            ],
-                            mode="markers",
-                            name="쇼츠 (3분 이하)",
-                            marker=dict(
-                                color="#B9D9F5",
-                                size=11,
-                                opacity=0.8,
-                                line=dict(
-                                    width=1,
-                                    color="#80B8E5"
-                                )
-                            ),
-                            customdata=[
-                                [
-                                    video["title"],
-                                    format_date(video["published_at"])
-                                ]
-                                for video in shorts
-                            ],
-                            hovertemplate=(
-                                "<b>%{customdata[0]}</b><br>"
-                                "공개일: %{customdata[1]}<br>"
-                                "조회수: %{x:,}회<br>"
-                                "좋아요: %{y:,}개"
-                                "<extra>쇼츠</extra>"
-                            )
+                        days_display = f"{days_elapsed + 1}일째"
+
+                        published_display = published_date.strftime(
+                            "%Y-%m-%d"
                         )
+
+                    except (ValueError, TypeError):
+
+                        days_display = "정보 없음"
+                        published_display = "정보 없음"
+
+                    view_count = int(
+                        statistics.get("viewCount", 0)
                     )
 
-                # 긴 영상 산점도
-                if long_videos:
+                    like_count = statistics.get("likeCount")
 
-                    fig_scatter.add_trace(
-                        go.Scatter(
-                            x=[
-                                video["view_count"]
-                                for video in long_videos
-                            ],
-                            y=[
-                                video["like_count"]
-                                for video in long_videos
-                            ],
-                            mode="markers",
-                            name="긴 영상 (3분 초과)",
-                            marker=dict(
-                                color="#2878B5",
-                                size=11,
-                                opacity=0.8,
-                                line=dict(
-                                    width=1,
-                                    color="#175080"
-                                )
-                            ),
-                            customdata=[
-                                [
-                                    video["title"],
-                                    format_date(video["published_at"])
-                                ]
-                                for video in long_videos
-                            ],
-                            hovertemplate=(
-                                "<b>%{customdata[0]}</b><br>"
-                                "공개일: %{customdata[1]}<br>"
-                                "조회수: %{x:,}회<br>"
-                                "좋아요: %{y:,}개"
-                                "<extra>긴 영상</extra>"
-                            )
-                        )
-                    )
-
-                # 산점도 레이아웃
-                fig_scatter.update_layout(
-                    height=600,
-                    template="plotly_white",
-                    xaxis_title="조회수",
-                    yaxis_title="좋아요 수",
-                    hovermode="closest",
-                    legend=dict(
-                        orientation="h",
-                        yanchor="bottom",
-                        y=1.02,
-                        xanchor="right",
-                        x=1
-                    ),
-                    margin=dict(
-                        l=30,
-                        r=30,
-                        t=60,
-                        b=60
-                    ),
-                    xaxis=dict(
-                        tickformat=",",
-                        rangemode="tozero"
-                    ),
-                    yaxis=dict(
-                        tickformat=",",
-                        rangemode="tozero"
-                    )
-                )
-
-                st.plotly_chart(
-                    fig_scatter,
-                    use_container_width=True
-                )
-
-                st.caption(
-                    f"산점도 분석 대상: 좋아요 수가 공개된 영상 "
-                    f"{len(scatter_videos)}편 / 전체 {len(videos)}편"
-                )
-
-                st.caption(
-                    "연한 파란색: 쇼츠 / 진한 파란색: 긴 영상"
-                )
-
-            else:
-
-                st.info(
-                    "좋아요 수가 공개된 영상이 없어 "
-                    "산점도를 표시할 수 없습니다."
-                )
-
-            # ==================================
-            # 16. 최고 인기 영상
-            # ==================================
-
-            st.divider()
-
-            st.subheader("🏆 최고 인기 영상")
-
-            if videos:
-
-                best_video = max(
-                    videos,
-                    key=lambda x: x["view_count"]
-                )
-
-                st.markdown(
-                    f"### 🎬 {best_video['title']}"
-                )
-
-                st.metric(
-                    "최고 조회수",
-                    format_number(
-                        best_video["view_count"]
-                    ) + "회"
-                )
-
-                st.caption(
-                    "공개일: " +
-                    format_date(best_video["published_at"])
-                )
-
-                st.markdown(
-                    f"[유튜브 영상 바로가기](https://www.youtube.com/watch?v={best_video['id']})"
-                )
-
-            # ==================================
-            # 17. 최근 영상 상세 목록
-            # ==================================
-
-            with st.expander("📋 최근 영상 50편 상세 목록"):
-
-                for index, video in enumerate(
-                    reversed(videos), start=1
-                ):
-
-                    like_text = (
-                        format_number(video["like_count"]) + "개"
-                        if video["like_count"] is not None
+                    like_display = (
+                        f"{int(like_count):,}"
+                        if like_count is not None
                         else "비공개"
                     )
 
-                    video_type = (
-                        "쇼츠 (3분 이하)"
-                        if video["is_short"]
-                        else "긴 영상 (3분 초과)"
+                    chart_rows.append({
+                        "순위": rank,
+                        "제목": title,
+                        "채널명": channel_name,
+                        "조회수": view_count,
+                        "좋아요 수": like_display,
+                        "공개일": published_display,
+                        "공개 며칠째": days_display
+                    })
+
+                # -------------------------------
+                # 음악 차트 표
+                # -------------------------------
+
+                st.divider()
+
+                st.subheader("🏆 대한민국 음악 인기 TOP 10")
+
+                df = pd.DataFrame(chart_rows)
+
+                display_df = df.copy()
+
+                display_df["조회수"] = display_df[
+                    "조회수"
+                ].apply(lambda x: f"{x:,}회")
+
+                display_df["좋아요 수"] = display_df[
+                    "좋아요 수"
+                ].apply(
+                    lambda x: (
+                        f"{int(x):,}개"
+                        if x != "비공개"
+                        else x
                     )
+                )
 
-                    st.markdown(
-                        f"""
-                        **{index}. {video['title']}**
+                st.dataframe(
+                    display_df,
+                    use_container_width=True,
+                    hide_index=True,
+                    height=430,
+                    column_config={
+                        "순위": st.column_config.NumberColumn(
+                            "순위",
+                            width="small"
+                        ),
+                        "제목": st.column_config.TextColumn(
+                            "제목",
+                            width="large"
+                        ),
+                        "채널명": st.column_config.TextColumn(
+                            "채널명",
+                            width="medium"
+                        )
+                    }
+                )
 
-                        - 공개일: {format_date(video['published_at'])}
-                        - 조회수: {format_number(video['view_count'])}회
-                        - 좋아요: {like_text}
-                        - 유형: {video_type}
-                        - [영상 보기](https://www.youtube.com/watch?v={video['id']})
-                        """
+                # -------------------------------
+                # 조회수 가로 막대그래프
+                # -------------------------------
+
+                st.divider()
+
+                st.subheader("📊 음악 인기 차트 조회수")
+
+                # 1위가 위에 표시되도록 역순 정렬
+                sorted_rows = list(reversed(chart_rows))
+
+                fig_music = go.Figure()
+
+                fig_music.add_trace(
+                    go.Bar(
+                        x=[
+                            row["조회수"]
+                            for row in sorted_rows
+                        ],
+                        y=[
+                            f"{row['순위']}위. {row['제목']}"
+                            for row in sorted_rows
+                        ],
+                        orientation="h",
+                        marker=dict(
+                            color="#2878B5"
+                        ),
+                        text=[
+                            f"{row['조회수']:,}회"
+                            for row in sorted_rows
+                        ],
+                        textposition="auto",
+                        hovertemplate=(
+                            "<b>%{y}</b><br>"
+                            "조회수: %{x:,}회"
+                            "<extra></extra>"
+                        )
                     )
+                )
 
-                    st.divider()
+                fig_music.update_layout(
+                    height=600,
+                    template="plotly_white",
+                    xaxis_title="조회수",
+                    yaxis_title="",
+                    showlegend=False,
+                    margin=dict(
+                        l=20,
+                        r=30,
+                        t=30,
+                        b=50
+                    ),
+                    xaxis=dict(
+                        tickformat=",",
+                        rangemode="tozero"
+                    ),
+                    yaxis=dict(
+                        automargin=True
+                    )
+                )
+
+                st.plotly_chart(
+                    fig_music,
+                    use_container_width=True
+                )
+
+                # -------------------------------
+                # 차트 기준 안내
+                # -------------------------------
+
+                st.caption(
+                    "순위는 YouTube API가 반환한 인기 차트 순서입니다."
+                )
+
+                st.caption(
+                    "공개 며칠째는 한국 날짜 기준으로 공개일을 1일째로 계산합니다."
+                )
+
+                st.caption(
+                    "좋아요 수가 비공개인 영상은 '비공개'로 표시합니다."
+                )
 
         except ValueError as e:
 
@@ -816,7 +1118,7 @@ if search_button:
         except requests.exceptions.Timeout:
 
             st.error(
-                "YouTube API 요청 시간이 초과되었습니다. "
+                "음악 차트 요청 시간이 초과되었습니다. "
                 "잠시 후 다시 시도해 주세요."
             )
 
@@ -826,48 +1128,16 @@ if search_button:
 
         except Exception as e:
 
-            st.error(f"예상하지 못한 오류가 발생했습니다: {e}")
+            st.error(f"예상하지 못한 오류: {e}")
 
 
 # ==========================================
-# 18. 사용 안내
+# 12. 하단 안내
 # ==========================================
 
-with st.expander("ℹ️ 이용 안내"):
+st.divider()
 
-    st.markdown("""
-    ### 지원하는 채널 주소
-
-    - https://www.youtube.com/@채널핸들
-    - https://www.youtube.com/channel/UCxxxxxxxx
-
-    ### 채널 기본 정보
-
-    - 채널 이름
-    - 구독자 수
-    - 전체 조회수
-    - 전체 영상 수
-
-    ### 최근 영상 분석
-
-    - 최근 업로드 영상 최대 50편
-    - 영상별 제목 및 공개일
-    - 영상별 조회수와 좋아요
-    - 최근 50편 총 좋아요
-    - 최근 50편 평균 조회수
-    - 좋아요 비율
-
-    ### 그래프
-
-    - 공개일별 조회수 막대그래프
-    - 조회수와 좋아요 산점도
-    - 쇼츠와 긴 영상 색상 구분
-    - 마우스 오버 시 영상 정보 표시
-
-    ### 유의사항
-
-    - 좋아요 수가 비공개인 영상은 합계에서 제외됩니다.
-    - 삭제되거나 비공개 처리된 영상은 조회 결과에서 제외될 수 있습니다.
-    - 3분 이하 영상은 길이 기준으로 쇼츠 색상으로 표시합니다.
-    - 실제 YouTube Shorts 판별과는 다를 수 있습니다.
-    """)
+st.caption(
+    "데이터 제공: YouTube Data API v3 | "
+    "API 키는 Streamlit Secrets에서 관리합니다."
+)
