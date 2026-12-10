@@ -1,7 +1,6 @@
 
 import streamlit as st
 import requests
-import json
 from urllib.parse import urlparse, unquote
 
 # -----------------------------------
@@ -14,10 +13,7 @@ st.set_page_config(
 )
 
 st.title("📺 YouTube 채널 정보 조회")
-st.write(
-    "유튜브 채널 주소를 입력하면 YouTube Data API v3를 통해 "
-    "채널의 기본 정보와 통계를 조회합니다."
-)
+st.write("유튜브 채널 주소를 입력하면 채널의 주요 통계를 조회합니다.")
 
 st.divider()
 
@@ -26,35 +22,24 @@ st.divider()
 # 채널 URL 분석
 # -----------------------------------
 def parse_channel_url(url):
-    """
-    유튜브 채널 URL에서 핸들 또는 채널 ID 추출
-    지원 형식:
-    - https://www.youtube.com/@handle
-    - https://www.youtube.com/channel/UCxxxx
-    """
 
     url = url.strip()
 
     if not url:
         raise ValueError("유튜브 채널 주소를 입력해 주세요.")
 
-    # 프로토콜이 생략된 경우 추가
     if "://" not in url:
         url = "https://" + url
 
     parsed = urlparse(url)
     hostname = (parsed.hostname or "").lower()
 
-    # 유튜브 도메인 확인
     if hostname not in (
         "youtube.com",
         "www.youtube.com",
         "m.youtube.com"
     ):
-        raise ValueError(
-            "올바른 유튜브 주소가 아닙니다. "
-            "youtube.com 주소를 입력해 주세요."
-        )
+        raise ValueError("올바른 유튜브 주소를 입력해 주세요.")
 
     path = unquote(parsed.path).strip("/")
     parts = path.split("/")
@@ -64,7 +49,7 @@ def parse_channel_url(url):
         channel_id = parts[1]
 
         if not channel_id.startswith("UC"):
-            raise ValueError("올바른 채널 ID 형식이 아닙니다.")
+            raise ValueError("올바른 채널 ID가 아닙니다.")
 
         return "id", channel_id
 
@@ -79,8 +64,7 @@ def parse_channel_url(url):
 
     raise ValueError(
         "지원하지 않는 채널 주소입니다.\n"
-        "https://www.youtube.com/@핸들 또는\n"
-        "https://www.youtube.com/channel/UC... 형식을 입력해 주세요."
+        "@핸들 또는 /channel/UC... 형식을 입력해 주세요."
     )
 
 
@@ -89,47 +73,46 @@ def parse_channel_url(url):
 # -----------------------------------
 def get_channel_info(channel_url):
 
-    # Streamlit Secrets에서 API 키 가져오기
     api_key = st.secrets.get("YOUTUBE_API_KEY")
 
     if not api_key:
         raise ValueError(
             "YOUTUBE_API_KEY가 설정되지 않았습니다. "
-            "Streamlit Cloud의 Secrets 설정을 확인해 주세요."
+            "Streamlit Secrets를 확인해 주세요."
         )
 
-    # URL 분석
     search_type, search_value = parse_channel_url(channel_url)
 
-    # YouTube Data API v3 요청 주소
     api_url = "https://www.googleapis.com/youtube/v3/channels"
 
-    # API 요청 파라미터
     params = {
-        "part": "id,snippet,statistics",
+        "part": "snippet,statistics",
         search_type: search_value,
         "key": api_key
     }
 
-    # API 호출
     response = requests.get(
         api_url,
         params=params,
         timeout=30
     )
 
-    # HTTP 오류도 API 원문과 함께 전달
     try:
-        response_data = response.json()
+        data = response.json()
     except ValueError:
-        response_data = {
-            "error": response.text
-        }
+        data = {}
 
     if not response.ok:
-        return response_data, response.status_code
+        error_message = data.get("error", {}).get(
+            "message",
+            "YouTube API 요청에 실패했습니다."
+        )
+        raise ValueError(error_message)
 
-    return response_data, response.status_code
+    if not data.get("items"):
+        raise ValueError("해당 채널을 찾을 수 없습니다.")
+
+    return data["items"][0]
 
 
 # -----------------------------------
@@ -148,7 +131,7 @@ search_button = st.button(
 
 
 # -----------------------------------
-# API 결과 출력
+# 결과 출력
 # -----------------------------------
 if search_button:
 
@@ -157,46 +140,81 @@ if search_button:
 
     else:
         try:
-            with st.spinner("유튜브 채널 정보를 가져오는 중입니다..."):
+            with st.spinner("채널 정보를 조회하고 있습니다..."):
 
-                result, status_code = get_channel_info(channel_url)
+                channel = get_channel_info(channel_url)
+
+            # API 응답에서 필요한 정보 추출
+            snippet = channel.get("snippet", {})
+            statistics = channel.get("statistics", {})
+
+            channel_name = snippet.get(
+                "title",
+                "정보 없음"
+            )
+
+            subscriber_count = statistics.get(
+                "subscriberCount"
+            )
+
+            view_count = statistics.get(
+                "viewCount",
+                "0"
+            )
+
+            video_count = statistics.get(
+                "videoCount",
+                "0"
+            )
+
+            # 숫자에 천 단위 쉼표 표시
+            subscriber_display = (
+                f"{int(subscriber_count):,}명"
+                if subscriber_count is not None
+                else "비공개"
+            )
+
+            view_display = f"{int(view_count):,}회"
+            video_display = f"{int(video_count):,}개"
 
             st.divider()
 
-            st.subheader("📊 YouTube API 응답")
+            st.subheader("📊 채널 조회 결과")
 
-            st.caption(f"HTTP 상태 코드: {status_code}")
+            # 채널 이름
+            st.markdown(f"### 🎬 {channel_name}")
 
-            # API 응답에 포함된 오류도 원문 그대로 출력
-            if status_code != 200:
-                st.error("YouTube API 요청에 실패했습니다.")
+            st.divider()
 
-            # API 응답 JSON 원문 출력
-            st.json(result, expanded=True)
+            # 주요 통계
+            col1, col2, col3 = st.columns(3)
 
-            # 결과 다운로드
-            json_data = json.dumps(
-                result,
-                ensure_ascii=False,
-                indent=2
-            )
+            with col1:
+                st.metric(
+                    label="👥 구독자 수",
+                    value=subscriber_display
+                )
 
-            st.download_button(
-                label="JSON 응답 다운로드",
-                data=json_data,
-                file_name="youtube_channel_info.json",
-                mime="application/json",
-                use_container_width=True
-            )
+            with col2:
+                st.metric(
+                    label="👁️ 총 조회수",
+                    value=view_display
+                )
+
+            with col3:
+                st.metric(
+                    label="🎞️ 영상 수",
+                    value=video_display
+                )
 
         except ValueError as e:
             st.error(str(e))
 
         except requests.exceptions.Timeout:
-            st.error("YouTube API 요청 시간이 초과되었습니다. 다시 시도해 주세요.")
+            st.error("API 요청 시간이 초과되었습니다. 다시 시도해 주세요.")
 
         except requests.exceptions.RequestException as e:
-            st.error(f"네트워크 오류가 발생했습니다: {e}")
+            st.error(f"네트워크 오류: {e}")
 
         except Exception as e:
             st.error(f"예상하지 못한 오류가 발생했습니다: {e}")
@@ -209,23 +227,16 @@ with st.expander("ℹ️ 사용 방법"):
     st.markdown("""
     **지원하는 채널 주소**
 
-    1. 핸들 주소
-       - https://www.youtube.com/@GoogleDevelopers
-
-    2. 채널 ID 주소
-       - https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw
+    - https://www.youtube.com/@채널핸들
+    - https://www.youtube.com/channel/UCxxxxxxxx
 
     **조회 항목**
 
-    - 채널 ID
-    - 채널명
-    - 채널 설명
-    - 채널 생성일
-    - 채널 썸네일
-    - 국가 및 언어 정보(제공되는 경우)
-    - 구독자 수(공개되는 경우)
-    - 전체 조회수
-    - 동영상 업로드 수
+    - 채널 이름
+    - 구독자 수
+    - 총 조회수
+    - 영상 수
 
-    API에서 반환한 JSON 응답을 별도 가공 없이 표시합니다.
+    구독자 수가 비공개인 경우 '비공개'로 표시됩니다.
     """)
+
